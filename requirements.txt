@@ -1,0 +1,11 @@
+flask
+opencv-python
+mediapipe
+numpy
+pandas
+scikit-learn
+joblib
+pyspellchecker
+pyttsx3
+matplotlib
+seaborn

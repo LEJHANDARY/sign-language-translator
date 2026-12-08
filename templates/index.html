@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sign Language Translator</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <div class="container">
+        <h1>Real-Time Sign Language Translator</h1>
+
+        <div class="main-layout">
+            <div class="panel">
+                <p class="panel-title">Live Detection</p>
+                <div class="video-box">
+                    <img id="videoFeed" src="{{ url_for('video_feed') }}" alt="Webcam Feed">
+                </div>
+
+                <div class="training-controls">
+                    <input type="text" id="labelInput" placeholder="Enter sign label">
+                    <button class="btn-sample" onclick="collectSample()">Add Sample</button>
+                    <button class="btn-predict" onclick="togglePrediction()">Start / Stop Prediction</button>
+                    <button class="btn-reload" onclick="reloadModel()">Reload Model</button>
+                    <span id="predictStatusBadge" class="status-badge status-off">Prediction: OFF</span>
+                </div>
+
+                <div class="prediction-readout">
+                    <div class="prediction-head">
+                        <span id="predictionSignText">Sign: No sign</span>
+                        <span id="predictionConfidenceText">0%</span>
+                    </div>
+                    <div class="confidence-bar">
+                        <div id="confidenceFill" class="confidence-fill"></div>
+                    </div>
+                </div>
+
+                <div class="sentence-section">
+                    <label for="sentenceBox">Detected Sentence</label>
+                    <div id="suggestionsBar" class="suggestions-bar">
+                        <span class="suggestions-placeholder">Suggestions will appear here while typing a word...</span>
+                    </div>
+                    <textarea id="sentenceBox" readonly placeholder="Your translated sentence will appear here..."></textarea>
+                    <div class="button-row">
+                        <button class="btn-clear" onclick="clearSentence()">Clear All</button>
+                        <button class="btn-save" onclick="saveSentence()">Save</button>
+                        <button class="btn-download-text" onclick="downloadOutput('text')">Download Text</button>
+                        <button class="btn-download-audio" onclick="downloadOutput('audio')">Download Audio</button>
+                        <button class="btn-speak" onclick="speakSentence()">Speak</button>
+                        <span id="ttsStatusBadge" class="tts-badge">TTS: Idle</span>
+                    </div>
+                </div>
+
+                <p id="message"></p>
+            </div>
+
+            <div class="panel">
+                <p class="panel-title">Sign Reference</p>
+                <img src="{{ url_for('static', filename='alphabet.jpg') }}" alt="Sign Language Alphabet" class="guide-img">
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let lastSentenceValue = "";
+        let lastSuggestionsActiveWord = null;
+
+        function setPredictionBadge(isEnabled) {
+            const badge = document.getElementById("predictStatusBadge");
+            const video = document.getElementById("videoFeed");
+            badge.classList.remove("status-on", "status-off");
+            badge.classList.add(isEnabled ? "status-on" : "status-off");
+            badge.innerText = isEnabled ? "Prediction: ON" : "Prediction: OFF";
+            video.classList.toggle("prediction-active", isEnabled);
+        }
+
+        async function fetchPredictionStatus() {
+            try {
+                const response = await fetch("/predict_status");
+                const result = await response.json();
+                setPredictionBadge(Boolean(result.predict_mode));
+            } catch (error) {
+                setPredictionBadge(false);
+            }
+        }
+
+        async function collectSample() {
+            const label = document.getElementById("labelInput").value.trim();
+            if (!label) {
+                document.getElementById("message").innerText = "Please enter a sign label.";
+                return;
+            }
+
+            const formData = new FormData();
+            formData.append("label", label);
+
+            const response = await fetch("/collect", {
+                method: "POST",
+                body: formData
+            });
+
+            const result = await response.json();
+            document.getElementById("message").innerText = result.message;
+        }
+
+        async function togglePrediction() {
+            const response = await fetch("/toggle_predict", {
+                method: "POST"
+            });
+
+            const result = await response.json();
+            document.getElementById("message").innerText = "Prediction mode: " + result.predict_mode;
+            setPredictionBadge(Boolean(result.predict_mode));
+        }
+
+        async function reloadModel() {
+            const response = await fetch("/reload_model", {
+                method: "POST"
+            });
+
+            const result = await response.json();
+            document.getElementById("message").innerText = result.message;
+        }
+
+        async function fetchPredictionInfo() {
+            try {
+                const response = await fetch("/prediction_info");
+                const result = await response.json();
+                const sign = result.sign || "No sign";
+                const confidenceValue = Math.max(0, Math.min(100, Math.round((result.confidence || 0) * 100)));
+                const confidenceFill = document.getElementById("confidenceFill");
+
+                document.getElementById("predictionSignText").innerText = "Sign: " + sign;
+                document.getElementById("predictionConfidenceText").innerText = confidenceValue + "%";
+                confidenceFill.style.width = confidenceValue + "%";
+                confidenceFill.classList.remove("confidence-low", "confidence-medium", "confidence-high");
+                if (confidenceValue < 40) {
+                    confidenceFill.classList.add("confidence-low");
+                } else if (confidenceValue < 70) {
+                    confidenceFill.classList.add("confidence-medium");
+                } else {
+                    confidenceFill.classList.add("confidence-high");
+                }
+            } catch (error) {
+                document.getElementById("predictionSignText").innerText = "Sign: No sign";
+                document.getElementById("predictionConfidenceText").innerText = "0%";
+                const confidenceFill = document.getElementById("confidenceFill");
+                confidenceFill.style.width = "0%";
+                confidenceFill.classList.remove("confidence-low", "confidence-medium", "confidence-high");
+                confidenceFill.classList.add("confidence-low");
+            }
+        }
+
+        async function fetchSentence() {
+            try {
+                const response = await fetch("/get_sentence");
+                const result = await response.json();
+                const sentence = result.sentence || "";
+                if (sentence !== lastSentenceValue) {
+                    document.getElementById("sentenceBox").value = sentence;
+                    lastSentenceValue = sentence;
+                }
+            } catch (error) {
+                document.getElementById("message").innerText = "Unable to fetch sentence.";
+            }
+        }
+
+        function getActiveWord(sentence) {
+            if (!sentence || sentence.endsWith(" ")) {
+                return "";
+            }
+            const parts = sentence.trimEnd().split(" ");
+            return parts[parts.length - 1] || "";
+        }
+
+        function replaceActiveWord(sentence, replacement) {
+            if (!sentence || sentence.endsWith(" ")) {
+                return sentence + replacement + " ";
+            }
+
+            const trailingSpaces = (sentence.match(/\s*$/) || [""])[0];
+            const sentenceWithoutTrailing = sentence.slice(0, sentence.length - trailingSpaces.length);
+            const lastSpaceIndex = sentenceWithoutTrailing.lastIndexOf(" ");
+
+            if (lastSpaceIndex === -1) {
+                return replacement + " " + trailingSpaces;
+            }
+
+            return sentenceWithoutTrailing.slice(0, lastSpaceIndex + 1) + replacement + " " + trailingSpaces;
+        }
+
+        function renderSuggestions(activeWord, suggestions) {
+            const bar = document.getElementById("suggestionsBar");
+            bar.innerHTML = "";
+
+            if (!activeWord || !Array.isArray(suggestions) || suggestions.length === 0) {
+                const placeholder = document.createElement("span");
+                placeholder.className = "suggestions-placeholder";
+                placeholder.innerText = activeWord
+                    ? "No suggestions found for '" + activeWord + "'"
+                    : "Suggestions will appear here while typing a word...";
+                bar.appendChild(placeholder);
+                return;
+            }
+
+            suggestions.forEach((word) => {
+                const chip = document.createElement("button");
+                chip.type = "button";
+                chip.className = "suggestion-chip";
+                chip.innerText = word;
+                chip.addEventListener("click", async () => {
+                    const sentenceBox = document.getElementById("sentenceBox");
+                    const currentText = sentenceBox.value || "";
+                    const updatedSentence = replaceActiveWord(currentText, word);
+
+                    const response = await fetch("/set_sentence", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ sentence: updatedSentence })
+                    });
+
+                    const result = await response.json();
+                    sentenceBox.value = result.sentence || updatedSentence;
+                    lastSentenceValue = sentenceBox.value;
+                    lastSuggestionsActiveWord = null;
+                    fetchSuggestions(true);
+                    document.getElementById("message").innerText = "Applied suggestion: " + word;
+                });
+                bar.appendChild(chip);
+            });
+        }
+
+        async function fetchSuggestions(force = false) {
+            const sentenceBox = document.getElementById("sentenceBox");
+            const currentActiveWord = (getActiveWord(sentenceBox.value || "") || "").toLowerCase();
+            if (!force && currentActiveWord === lastSuggestionsActiveWord) {
+                return;
+            }
+            lastSuggestionsActiveWord = currentActiveWord;
+
+            try {
+                const response = await fetch("/get_suggestions");
+                const result = await response.json();
+                renderSuggestions(result.active_word || "", result.suggestions || []);
+            } catch (error) {
+                renderSuggestions("", []);
+            }
+        }
+
+        async function clearSentence() {
+            const response = await fetch("/clear_text", {
+                method: "POST",
+            });
+
+            const result = await response.json();
+            document.getElementById("message").innerText = result.message;
+        }
+
+        async function saveSentence() {
+            const response = await fetch("/save_text", {
+                method: "POST"
+            });
+
+            const result = await response.json();
+            document.getElementById("message").innerText = result.message;
+        }
+
+        async function downloadOutput(kind) {
+            const sentence = (document.getElementById("sentenceBox").value || "").trim();
+            if (!sentence) {
+                document.getElementById("message").innerText = "Nothing to download yet.";
+                return;
+            }
+
+            document.getElementById("message").innerText = kind === "audio"
+                ? "Preparing audio file..."
+                : "Preparing text file...";
+
+            try {
+                const response = await fetch(kind === "audio" ? "/download_audio" : "/download_text");
+                const contentType = response.headers.get("Content-Type") || "";
+
+                if (!response.ok) {
+                    const result = contentType.includes("application/json")
+                        ? await response.json()
+                        : {};
+                    document.getElementById("message").innerText = result.message || "Download failed.";
+                    return;
+                }
+
+                const blob = await response.blob();
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+                const disposition = response.headers.get("Content-Disposition") || "";
+                const match = disposition.match(/filename="?([^"]+)"?/);
+                link.href = url;
+                link.download = match
+                    ? match[1]
+                    : (kind === "audio" ? "sign-message.wav" : "sign-message.txt");
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                URL.revokeObjectURL(url);
+                document.getElementById("message").innerText = kind === "audio"
+                    ? "Audio downloaded."
+                    : "Text downloaded.";
+            } catch (error) {
+                document.getElementById("message").innerText = "Download failed.";
+            }
+        }
+
+        async function speakSentence() {
+            document.getElementById("message").innerText = "Speaking...";
+            const response = await fetch("/speak_text", {
+                method: "POST"
+            });
+
+            const result = await response.json();
+            document.getElementById("message").innerText = result.message;
+            fetchTtsStatus();
+        }
+
+        async function fetchTtsStatus() {
+            const badge = document.getElementById("ttsStatusBadge");
+            try {
+                const response = await fetch("/tts_status");
+                const result = await response.json();
+                const isSpeaking = Boolean(result.is_speaking);
+                badge.innerText = isSpeaking ? "TTS: Speaking..." : "TTS: Done";
+                badge.classList.toggle("tts-speaking", isSpeaking);
+                badge.classList.toggle("tts-idle", !isSpeaking);
+            } catch (error) {
+                badge.innerText = "TTS: Idle";
+                badge.classList.remove("tts-speaking");
+                badge.classList.add("tts-idle");
+            }
+        }
+
+        async function fetchCollectStatus() {
+            try {
+                const response = await fetch("/collect_status");
+                const result = await response.json();
+                const text = (result.message || "").trim();
+                if (text) {
+                    document.getElementById("message").innerText = text;
+                }
+            } catch (error) {
+                // Ignore collect status polling errors.
+            }
+        }
+
+        fetchSentence();
+        fetchPredictionStatus();
+        fetchPredictionInfo();
+        fetchTtsStatus();
+        fetchSuggestions(true);
+        fetchCollectStatus();
+        setInterval(fetchSentence, 700);
+        setInterval(fetchPredictionInfo, 350);
+        setInterval(fetchTtsStatus, 1000);
+        setInterval(fetchSuggestions, 700);
+        setInterval(fetchCollectStatus, 1200);
+    </script>
+</body>
+</html>
